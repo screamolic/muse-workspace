@@ -11,6 +11,7 @@ mod muse;
 mod net;
 mod relay;
 mod view;
+mod xray;
 
 use api::{App, PORT};
 use engine::Engine;

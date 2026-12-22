@@ -90,18 +90,22 @@ $('toggle-vpn').onclick = guard(async () => {
 /** Isian satu VPN, dipakai VPN global dan VPN khusus akun. `n` kosong bila belum pernah diatur. */
 function vpnForm(n) {
   const kind = field('Jenis', {}, 'select');
-  kind.input.append(h('option', { value: 'wireguard', textContent: 'File WireGuard (.conf)' }), h('option', { value: 'proxy', textContent: 'Proxy SOCKS5 atau HTTP' }));
+  kind.input.append(h('option', { value: 'wireguard', textContent: 'File WireGuard (.conf)' }), h('option', { value: 'proxy', textContent: 'Proxy SOCKS5 atau HTTP' }), h('option', { value: 'xray', textContent: 'Tautan VMess/VLESS' }));
   kind.input.value = n?.kind ?? 'wireguard';
   const file = field('File dari penyedia VPN', { type: 'file', accept: '.conf' });
   const proxy = field('Alamat proxy', { placeholder: 'socks5://127.0.0.1:1080' });
+  const link = field('Tautan VMess/VLESS', { placeholder: 'vless://…@host:443?security=tls&type=tcp' });
   const country = field('Kode negara yang wajib', { value: n ? n.country : 'US', maxLength: 2, placeholder: 'Kosongkan agar tidak diperiksa' });
   const note = h('p', { className: 'meta' });
   const adapt = () => {
     const wg = kind.input.value === 'wireguard';
+    const xr = kind.input.value === 'xray';
     for (const el of file.nodes) el.hidden = !wg;
-    for (const el of proxy.nodes) el.hidden = wg;
+    for (const el of proxy.nodes) el.hidden = wg || xr;
+    for (const el of link.nodes) el.hidden = !xr;
     note.textContent = [
       wg && !state.network.installed ? 'Saat disimpan, program wireproxy 1.1.3 (sekitar 4 MB) diunduh dari GitHub dan checksum-nya diperiksa.' : '',
+      xr && !state.network.xray_installed ? 'Saat disimpan, program Xray 26.11.9 (sekitar 17 MB) diunduh dari GitHub dan checksum-nya diperiksa. Tempel satu tautan vmess:// atau vless://.' : '',
       n && n.kind === kind.input.value ? 'Kosongkan isian untuk memakai yang sudah tersimpan.' : '',
       'Isinya disegel dengan akun Windows Anda. Negara diperiksa lewat cloudflare.com.',
     ].filter(Boolean).join(' ');
@@ -109,14 +113,21 @@ function vpnForm(n) {
   kind.input.onchange = adapt;
   adapt();
   return {
-    nodes: [...kind.nodes, ...file.nodes, ...proxy.nodes, ...country.nodes], note,
+    nodes: [...kind.nodes, ...file.nodes, ...proxy.nodes, ...link.nodes, ...country.nodes], note,
     read: async () => {
       const wg = kind.input.value === 'wireguard';
-      const config = wg ? (await file.input.files[0]?.text()) ?? '' : proxy.input.value;
+      const xr = kind.input.value === 'xray';
+      const config = wg ? (await file.input.files[0]?.text()) ?? '' : xr ? link.input.value : proxy.input.value;
       if (wg && !state.network.installed) {
         $('dialog-error').textContent = 'Mengunduh wireproxy…';
         await api('POST', '/network/install');
         state.network.installed = true;
+        $('dialog-error').textContent = '';
+      }
+      if (xr && !state.network.xray_installed) {
+        $('dialog-error').textContent = 'Mengunduh Xray…';
+        await api('POST', '/network/install-xray');
+        state.network.xray_installed = true;
         $('dialog-error').textContent = '';
       }
       return { kind: kind.input.value, country: country.input.value, config };

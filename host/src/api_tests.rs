@@ -124,6 +124,7 @@ impl Engine for Fake {
         let show = |p: Plan| match p.route {
             Route::Proxy(url) => (url, p.country),
             Route::WireGuard(w) => (w.endpoint, p.country),
+            Route::Xray(x) => (x.uuid().to_string(), p.country),
         };
         let own = routes.own.into_iter().map(|(id, p)| (id, show(p))).collect();
         *self.network.lock().unwrap() = (routes.global.map(show), routes.direct, own);
@@ -140,7 +141,13 @@ impl Engine for Fake {
     async fn install_vpn(&self) -> Result<(), EngineError> {
         Ok(())
     }
+    async fn install_xray(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
     fn vpn_installed(&self) -> bool {
+        true
+    }
+    fn xray_installed(&self) -> bool {
         true
     }
     async fn fill(&self, _: &str, text: &str) -> Result<(), EngineError> {
@@ -1053,6 +1060,26 @@ async fn account_vpn_is_sealed_local_only_and_overrides_global() {
     put(proxy("socks5://203.0.113.7:1080")).await;
     assert_eq!(c.call("DELETE", &format!("/api/accounts/{id}"), None).await.status, 200);
     assert!(own().2.is_empty() && c.app.account(&other).is_ok());
+}
+
+#[tokio::test]
+async fn account_xray_link_is_sealed_and_applied() {
+    let c = Client::new().await;
+    let id = c.add("Kerja").await;
+    let path = format!("/api/accounts/{id}/network");
+    let put = |body: Value| c.call("PUT", &path, Some(body));
+    let xray = |config: &str| json!({ "kind": "xray", "country": "sg", "config": config });
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let link = format!("vless://{uuid}@203.0.113.7:443?security=tls&sni=cdn.example.com&type=tcp");
+    assert_eq!(put(xray("vless://bukan-uuid@h:443")).await.json()["error"], "xray_tidak_sah");
+    assert_eq!(put(xray("halo")).await.json()["error"], "xray_tidak_sah");
+    assert!(c.app.data.lock().unwrap().account_networks.is_empty());
+
+    assert_eq!(put(xray(&link)).await.status, 200);
+    let own = c.app.engine.network.lock().unwrap().clone();
+    assert_eq!(own.2[0].1, (uuid.to_string(), "SG".to_string()));
+    let state = c.get("/api/state").await;
+    assert!(!state.text().contains("sealed") && !state.text().contains("203.0.113.7") && !state.text().contains(uuid));
 }
 
 #[tokio::test]
