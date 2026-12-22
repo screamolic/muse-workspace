@@ -98,6 +98,8 @@ pub enum NetworkKind {
     #[default]
     WireGuard,
     Proxy,
+    /// Tautan vmess:// atau vless:// yang diterjemahkan Xray menjadi SOCKS5 lokal.
+    Xray,
 }
 
 /// Jalur jaringan untuk jendela Muse.
@@ -108,7 +110,7 @@ pub struct Network {
     pub kind: NetworkKind,
     /// Kode negara dua huruf; kosong berarti tidak diperiksa.
     pub country: String,
-    /// Alamat proxy atau isi file WireGuard, disegel dengan akun Windows.
+    /// Alamat proxy, isi file WireGuard, atau tautan vmess/vless, disegel dengan akun Windows.
     pub sealed_config: String,
 }
 

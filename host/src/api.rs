@@ -3,6 +3,7 @@ use crate::{
     engine::{Engine, EngineError},
     groups,
     net::{self, Plan, Route, Routes, WireGuard},
+    xray::Xray,
     view::{Event, View},
 };
 use axum::{
@@ -328,6 +329,7 @@ pub fn router<E: Engine>(app: Arc<App<E>>) -> Router {
         .route("/network", put(edit_network))
         .route("/network/test", post(test_network))
         .route("/network/install", post(install_vpn))
+        .route("/network/install-xray", post(install_xray))
         .route("/groups", post(add_group))
         .route("/groups/{id}", get(read_group).patch(edit_group).delete(remove_group))
         .route("/groups/{id}/send", post(send_group))
@@ -473,6 +475,7 @@ async fn state<E: Engine>(
         "network": {
             "enabled": data.network.enabled, "kind": data.network.kind, "country": data.network.country,
             "configured": !data.network.sealed_config.is_empty(), "installed": app.engine.vpn_installed(),
+            "xray_installed": app.engine.xray_installed(),
         },
         "account_networks": data.account_networks.iter()
             .map(|(id, n)| (id.clone(), json!({ "kind": n.kind, "country": n.country })))
@@ -842,6 +845,7 @@ fn plan(network: &Network) -> Option<Plan> {
     let route = match network.kind {
         NetworkKind::Proxy => Route::Proxy(config),
         NetworkKind::WireGuard => Route::WireGuard(WireGuard::parse(&config)?),
+        NetworkKind::Xray => Route::Xray(Xray::parse(&config)?),
     };
     Some(Plan { route, country: network.country.clone() })
 }
@@ -872,6 +876,7 @@ impl NetworkBody {
             let (ok, code) = match self.kind {
                 NetworkKind::Proxy => (net::valid_proxy(config), "proxy_tidak_sah"),
                 NetworkKind::WireGuard => (WireGuard::parse(config).is_some(), "vpn_tidak_sah"),
+                NetworkKind::Xray => (Xray::parse(config).is_some(), "xray_tidak_sah"),
             };
             if !ok {
                 return Err(Failure::bad(code));
@@ -934,6 +939,11 @@ async fn test_account_network<E: Engine>(
 
 async fn install_vpn<E: Engine>(State(app): Shared<E>) -> Outcome {
     app.engine.install_vpn().await?;
+    done()
+}
+
+async fn install_xray<E: Engine>(State(app): Shared<E>) -> Outcome {
+    app.engine.install_xray().await?;
     done()
 }
 

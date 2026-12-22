@@ -1,6 +1,7 @@
 //! Jalur jaringan khusus jendela Muse. Bila jalurnya mati atau keluar dari negara yang salah, Muse tidak dibuka;
 //! tidak pernah kembali diam-diam ke internet biasa.
 
+use crate::xray::Xray;
 use muse_core::sha256_hex;
 use serde::Serialize;
 use std::{
@@ -26,12 +27,17 @@ const TRACE: &str = "https://www.cloudflare.com/cdn-cgi/trace";
 const WIREPROXY_URL: &str =
     "https://github.com/pufferffish/wireproxy/releases/download/v1.1.3/wireproxy_windows_amd64.tar.gz";
 const WIREPROXY_SHA256: &str = "bce041ea9fe0f8a3351301dcbe29cdf6a523bb25cf9c62f17ebb5699a8051d0f";
+const XRAY_URL: &str =
+    "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip";
+const XRAY_SHA256: &str = "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d";
 
 #[derive(Clone, PartialEq)]
 pub enum Route {
     /// Alamat proxy tanpa kata sandi, misalnya `socks5://127.0.0.1:1080`.
     Proxy(String),
     WireGuard(WireGuard),
+    /// Tautan vmess:// atau vless://, dijalankan Xray sebagai SOCKS5 lokal.
+    Xray(Xray),
 }
 
 #[derive(Clone, PartialEq)]
@@ -152,6 +158,22 @@ pub fn browser_args(proxy: &str) -> String {
     .join(" ")
 }
 
+/// Program pendamping per jenis jalur. Satu nama per jalur agar konfigurasi sementara antar-jalur tidak bertabrakan.
+#[derive(Clone, Copy, PartialEq)]
+enum Helper {
+    WireGuard,
+    Xray,
+}
+
+impl Helper {
+    fn exe(self) -> &'static str {
+        match self {
+            Helper::WireGuard => "wireproxy.exe",
+            Helper::Xray => "xray.exe",
+        }
+    }
+}
+
 struct Running {
     child: Child,
     proxy: String,
@@ -166,7 +188,7 @@ struct State {
 
 pub struct Tunnel {
     dir: PathBuf,
-    /// Membedakan file milik tiap jalur; program wireproxy-nya dipakai bersama.
+    /// Membedakan file milik tiap jalur; program pendampingnya dipakai bersama.
     name: String,
     state: Mutex<State>,
 }
@@ -174,30 +196,35 @@ pub struct Tunnel {
 impl Tunnel {
     pub fn new(dir: PathBuf, name: String) -> Self {
         let tunnel = Self { dir, name, state: Mutex::default() };
-        // Sisa dari program yang tertutup paksa.
-        if let Some(pid) =
-            fs::read_to_string(tunnel.pid_file()).ok().and_then(|t| t.trim().parse::<u32>().ok())
-        {
-            use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("taskkill")
-                .args(["/F", "/IM", "wireproxy.exe", "/FI", &format!("PID eq {pid}")])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let _ = fs::remove_file(tunnel.pid_file());
+        // Sisa dari program yang tertutup paksa. Nama berkas pid per jalur, image per helper.
+        for helper in [Helper::WireGuard, Helper::Xray] {
+            let pid_file = tunnel.pid_file(helper);
+            if let Some(pid) = fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/IM", helper.exe(), "/FI", &format!("PID eq {pid}")])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                let _ = fs::remove_file(&pid_file);
+            }
         }
         tunnel
     }
 
-    fn pid_file(&self) -> PathBuf {
-        self.dir.join(format!("{}.pid", self.name))
+    fn pid_file(&self, helper: Helper) -> PathBuf {
+        self.dir.join(format!("{}.{}", self.name, helper.exe()))
     }
 
-    fn program(&self) -> PathBuf {
-        self.dir.join("wireproxy.exe")
+    fn program(&self, helper: Helper) -> PathBuf {
+        self.dir.join(helper.exe())
     }
 
     pub fn installed(&self) -> bool {
-        self.program().is_file()
+        self.program(Helper::WireGuard).is_file()
+    }
+
+    pub fn xray_installed(&self) -> bool {
+        self.program(Helper::Xray).is_file()
     }
 
     /// Mengunduh versi yang sudah ditetapkan dan menolak file yang checksum-nya berbeda.
@@ -228,13 +255,45 @@ impl Tunnel {
         }
     }
 
+    /// Mengunduh Xray yang sudah ditetapkan dan menolak file yang checksum-nya berbeda.
+    pub async fn install_xray(&self) -> Result<(), NetError> {
+        // Versi dikunci; mengganti biner yang sedang berjalan bisa gagal karena berkas terkunci.
+        if self.xray_installed() {
+            return Ok(());
+        }
+        const FAILED: NetError = "unduhan_gagal";
+        fs::create_dir_all(&self.dir).map_err(|_| FAILED)?;
+        let archive = self.dir.join("xray.zip");
+        let path = archive.to_string_lossy();
+        curl(&["--location", "--fail", "--proto", "=https", "--output", &path, XRAY_URL], 180)
+            .await
+            .ok_or(FAILED)?;
+        let bytes = fs::read(&archive).map_err(|_| FAILED)?;
+        if sha256_hex(&bytes) != XRAY_SHA256 {
+            let _ = fs::remove_file(&archive);
+            return Err("checksum_berbeda");
+        }
+        let done = Command::new(system("tar.exe"))
+            .args(["-xf", "xray.zip", "xray.exe"])
+            .current_dir(&self.dir)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .await;
+        let _ = fs::remove_file(&archive);
+        if done.is_ok_and(|s| s.success()) && self.xray_installed() {
+            Ok(())
+        } else {
+            Err(FAILED)
+        }
+    }
+
     /// Mengembalikan apakah jalurnya benar-benar berubah.
     pub async fn set(&self, plan: Option<Plan>) -> bool {
         let mut state = self.state.lock().await;
         if state.plan == plan {
             return false;
         }
-        stop(&mut state, &self.pid_file()).await;
+        stop(&mut state, &self.dir, &self.name).await;
         state.plan = plan;
         true
     }
@@ -256,8 +315,16 @@ impl Tunnel {
             Route::WireGuard(config) => {
                 let alive = state.running.as_mut().is_some_and(|r| matches!(r.child.try_wait(), Ok(None)));
                 if !alive {
-                    stop(&mut state, &self.pid_file()).await;
+                    stop(&mut state, &self.dir, &self.name).await;
                     state.running = Some(self.start(config).await?);
+                }
+                state.running.as_ref().map(|r| r.proxy.clone()).unwrap_or_default()
+            }
+            Route::Xray(config) => {
+                let alive = state.running.as_mut().is_some_and(|r| matches!(r.child.try_wait(), Ok(None)));
+                if !alive {
+                    stop(&mut state, &self.dir, &self.name).await;
+                    state.running = Some(self.start_xray(config).await?);
                 }
                 state.running.as_ref().map(|r| r.proxy.clone()).unwrap_or_default()
             }
@@ -290,11 +357,10 @@ impl Tunnel {
         if !self.installed() {
             return Err("wireproxy_tidak_ada");
         }
-        const FAILED: NetError = "vpn_mati";
-        let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|_| FAILED)?.port();
+        let port = free_port()?;
         let file = self.dir.join(format!("{}.conf", self.name));
-        fs::write(&file, config.config(port)).map_err(|_| FAILED)?;
-        let mut child = Command::new(self.program())
+        fs::write(&file, config.config(port)).map_err(|_| "vpn_mati")?;
+        let child = Command::new(self.program(Helper::WireGuard))
             .arg("-c")
             .arg(&file)
             .env("MW_WG_KEY", &config.private_key)
@@ -304,11 +370,36 @@ impl Tunnel {
             .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| FAILED)?;
-        if let Some(pid) = child.id() {
-            let _ = fs::write(self.pid_file(), pid.to_string());
+            .map_err(|_| "vpn_mati")?;
+        self.finish(child, port, Helper::WireGuard, &file).await
+    }
+
+    async fn start_xray(&self, config: &Xray) -> Result<Running, NetError> {
+        if !self.xray_installed() {
+            return Err("xray_tidak_ada");
         }
-        let mut result = Err(FAILED);
+        let port = free_port()?;
+        let file = self.dir.join(format!("{}.json", self.name));
+        fs::write(&file, config.config(port)).map_err(|_| "vpn_mati")?;
+        let child = Command::new(self.program(Helper::Xray))
+            .args(["run", "-c"])
+            .arg(&file)
+            .env("MW_UUID", config.uuid())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| "vpn_mati")?;
+        self.finish(child, port, Helper::Xray, &file).await
+    }
+
+    async fn finish(&self, mut child: Child, port: u16, helper: Helper, file: &Path) -> Result<Running, NetError> {
+        if let Some(pid) = child.id() {
+            let _ = fs::write(self.pid_file(helper), pid.to_string());
+        }
+        let mut result = Err("vpn_mati");
         for _ in 0..50 {
             if !matches!(child.try_wait(), Ok(None)) {
                 result = Err("vpn_tidak_sah");
@@ -320,17 +411,31 @@ impl Tunnel {
             }
             sleep(Duration::from_millis(100)).await;
         }
-        // Sudah dibaca wireproxy saat dimulai.
-        let _ = fs::remove_file(&file);
+        // Sudah dibaca program saat dimulai.
+        let _ = fs::remove_file(file);
         result.map(|()| Running { child, proxy: format!("socks5://127.0.0.1:{port}") })
     }
 }
 
-async fn stop(state: &mut State, pid_file: &Path) {
+fn route_helper(route: &Route) -> Helper {
+    match route {
+        Route::Proxy(_) | Route::WireGuard(_) => Helper::WireGuard,
+        Route::Xray(_) => Helper::Xray,
+    }
+}
+
+fn free_port() -> Result<u16, NetError> {
+    TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|_| "vpn_mati")
+}
+
+async fn stop(state: &mut State, dir: &Path, name: &str) {
     state.checked = None;
     if let Some(mut running) = state.running.take() {
         let _ = running.child.kill().await;
-        let _ = fs::remove_file(pid_file);
+        if let Some(plan) = &state.plan {
+            let pid_file = dir.join(format!("{}.{}", name, route_helper(&plan.route).exe()));
+            let _ = fs::remove_file(pid_file);
+        }
     }
 }
 
@@ -445,5 +550,10 @@ mod tests {
         let route = Route::WireGuard(WireGuard::parse(&file("")).unwrap());
         tunnel.set(Some(Plan { route, country: "US".into() })).await;
         assert_eq!(tunnel.ensure().await, Err("wireproxy_tidak_ada"));
+
+        let link = "vless://123e4567-e89b-12d3-a456-426614174000@127.0.0.1:443?security=none&type=tcp";
+        let route = Route::Xray(Xray::parse(link).unwrap());
+        tunnel.set(Some(Plan { route, country: "US".into() })).await;
+        assert_eq!(tunnel.ensure().await, Err("xray_tidak_ada"));
     }
 }

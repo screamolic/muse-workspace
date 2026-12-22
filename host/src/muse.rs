@@ -937,8 +937,16 @@ impl Engine for MuseEngine {
         self.tunnel.install().await.map_err(EngineError::Network)
     }
 
+    async fn install_xray(&self) -> Result<(), EngineError> {
+        self.tunnel.install_xray().await.map_err(EngineError::Network)
+    }
+
     fn vpn_installed(&self) -> bool {
         self.tunnel.installed()
+    }
+
+    fn xray_installed(&self) -> bool {
+        self.tunnel.xray_installed()
     }
 
     async fn alerts(&self) -> Vec<crate::engine::ActivityAlert> {

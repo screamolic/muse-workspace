@@ -2,6 +2,10 @@
 
 Semua perubahan penting Muse Workspace dicatat di sini. Susunannya mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), dan nomor versinya mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
+## [Belum dirilis]
+
+- **VPN per akun kini mendukung tautan VMess/VLESS.** Pilih **Tautan VMess/VLESS** di **Pengaturan → Atur VPN** atau **⋯ → Atur VPN**, tempel satu tautan `vmess://` atau `vless://`, dan aplikasi menerjemahkannya lewat Xray 26.11.9 (diunduh sekali saat disimpan, checksum SHA-256 diperiksa) menjadi SOCKS5 lokal untuk jendela Muse akun itu. Tautan tersimpan tersegel dengan akun Windows dan tidak pernah dikirim ke web; UUID-nya tidak tertulis di berkas konfigurasi sementara.
+
 ## [0.6.0] - 2026-12-21
 
 - Daftar akun menampilkan jumlah balasan yang belum dibaca dan menyediakan filter **Belum dibaca**. Balasan baru yang terdeteksi pada sesi terbuka ditandai meskipun notifikasi dimatikan.

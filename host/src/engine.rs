@@ -73,7 +73,9 @@ pub trait Engine: Send + Sync + 'static {
     /// Menguji VPN yang berlaku untuk satu akun, atau VPN global bila `None`.
     fn test_network(&self, id: Option<&str>) -> impl Future<Output = Reply<Exit>> + Send;
     fn install_vpn(&self) -> impl Future<Output = Reply<()>> + Send;
+    fn install_xray(&self) -> impl Future<Output = Reply<()>> + Send;
     fn vpn_installed(&self) -> bool;
+    fn xray_installed(&self) -> bool;
     /// Menambahkan teks ke kotak pesan Muse tanpa mengirimnya.
     fn fill(&self, id: &str, text: &str) -> impl Future<Output = Reply<()>> + Send;
     /// Seluruh obrolan yang sedang terbuka, termasuk pesan lama.
