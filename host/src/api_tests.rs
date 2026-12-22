@@ -1102,6 +1102,90 @@ async fn waitlisted_account_moves_to_vpn_only_when_it_is_ready() {
 }
 
 #[tokio::test]
+async fn quota_and_session_alerts_fire_once_per_condition() {
+    let c = Client::new().await;
+    let id = c.add("Kerja").await;
+    assert_eq!(c.post(&format!("/api/accounts/{id}/refresh"), json!({})).await.status, 200);
+    // Batas 90: kuota mock 40% belum memicu apa pun.
+    c.call("PATCH", "/api/settings", Some(json!({ "mute": false, "quota_alert_percent": 90 }))).await;
+    c.app.check_quota_sessions();
+    assert!(c.app.engine.toasts.lock().unwrap().is_empty());
+
+    // Paket 95% >= batas 90: beritahu sekali, pemeriksaan kedua diam.
+    c.app.update(|d| {
+        d.accounts[0].quota.as_mut().unwrap().plan_used_percent = Some(95);
+        Ok(())
+    }).unwrap();
+    c.app.check_quota_sessions();
+    c.app.check_quota_sessions();
+    let toasts = c.app.engine.toasts.lock().unwrap();
+    assert_eq!(toasts.len(), 1);
+    assert!(toasts[0].0.contains("95%"), "{:?}", toasts[0]);
+    drop(toasts);
+
+    // Paket penuh + tambahan penuh: kondisi baru "kuota habis".
+    c.app.update(|d| {
+        let q = d.accounts[0].quota.as_mut().unwrap();
+        q.plan_used_percent = Some(100);
+        q.extra_used_percent = Some(100);
+        Ok(())
+    }).unwrap();
+    c.app.check_quota_sessions();
+    let toasts = c.app.engine.toasts.lock().unwrap();
+    assert_eq!(toasts.len(), 2);
+    assert!(toasts[1].0.contains("habis"), "{:?}", toasts[1]);
+    drop(toasts);
+
+    // Sesi berakhir: beritahu sekali.
+    c.app.update(|d| { d.accounts[0].logged_in = Some(false); Ok(()) }).unwrap();
+    c.app.check_quota_sessions();
+    c.app.check_quota_sessions();
+    let toasts = c.app.engine.toasts.lock().unwrap();
+    assert_eq!(toasts.len(), 3);
+    assert!(toasts[2].0.contains("sesi"), "{:?}", toasts[2]);
+    drop(toasts);
+
+    // Batas 0 mematikan peringatan kuota; sesi tetap diberitahu bila diaktifkan.
+    assert_eq!(c.call("PATCH", "/api/settings", Some(json!({ "mute": false, "quota_alert_percent": 0 }))).await.status, 200);
+    c.app.update(|d| {
+        d.accounts[0].logged_in = Some(true);
+        d.accounts[0].quota.as_mut().unwrap().plan_used_percent = Some(100);
+        Ok(())
+    }).unwrap();
+    c.app.check_quota_sessions();
+    assert_eq!(c.app.engine.toasts.lock().unwrap().len(), 3);
+    let state = c.get("/api/state").await.json();
+    assert_eq!(state["quota_alert_percent"], 0);
+    assert_eq!(state["alert_session_expired"], true);
+}
+
+#[tokio::test]
+async fn healthcheck_reports_each_account_without_stopping() {
+    let c = Client::new().await;
+    let ok = c.add("Sehat").await;
+    c.add("Mati").await;
+    assert_eq!(c.post(&format!("/api/accounts/{ok}/refresh"), json!({})).await.status, 200);
+    // Remote (HP) tidak boleh menjalankan healthcheck.
+    let remote = c.raw(c.request("POST", "/api/accounts/healthcheck", REMOTE, Some(json!({})))).await;
+    assert_eq!(remote.status, StatusCode::FORBIDDEN);
+
+    c.app.engine.expired.store(true, Ordering::SeqCst);
+    let reply = c.post("/api/accounts/healthcheck", json!({})).await;
+    assert_eq!(reply.status, 200);
+    let rows = reply.json();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["id"], ok);
+    assert_eq!(rows[0]["status"], "perlu_login");
+
+    // Satu akun gagal dibaca tidak menghentikan akun lain.
+    c.app.engine.expired.store(false, Ordering::SeqCst);
+    c.app.engine.broken.store(true, Ordering::SeqCst);
+    let rows = c.post("/api/accounts/healthcheck", json!({})).await.json();
+    assert_eq!(rows[1]["status"], "gagal");
+    assert!(rows[1]["detail"].as_str().unwrap().contains("halaman_berubah"));
+}
+
+#[tokio::test]
 async fn damaged_vpn_settings_still_block_direct_access() {
     let c = Client::new().await;
     c.app

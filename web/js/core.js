@@ -26,6 +26,8 @@ const ERRORS = {
   wireproxy_tidak_ada: 'Program wireproxy belum terpasang. Pasang lewat Atur VPN.',
   xray_tidak_ada: 'Program Xray belum terpasang. Pasang lewat Atur VPN.',
   xray_tidak_sah: 'Tautan VMess/VLESS tidak sah. Tempel satu tautan penuh dari penyedia.',
+  sibuk: 'Akun sedang dipakai. Coba lagi sebentar.',
+  sibuk: 'Akun sedang dipakai. Coba lagi sebentar.',
   unduhan_gagal: 'Unduhan gagal. Periksa internet dan ruang disk, lalu coba lagi.',
   checksum_berbeda: 'File unduhan tidak cocok dengan yang seharusnya, jadi dibuang.',
   anggota_kurang: 'Grup butuh 2 sampai 6 anggota.',

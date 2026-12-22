@@ -123,6 +123,8 @@ pub struct App<E> {
     unread: Mutex<HashMap<String, Unread>>,
     /// Dipegang selama pengaturan VPN diterapkan.
     applying: tokio::sync::Mutex<()>,
+    /// Kondisi alert (kuota/sesi) yang sudah diberitahukan per akun, agar tidak berulang.
+    alerted: Mutex<HashMap<String, String>>,
 }
 
 impl<E: Engine> App<E> {
@@ -143,6 +145,7 @@ impl<E: Engine> App<E> {
             groups_seen: Mutex::default(),
             unread: Mutex::default(),
             applying: tokio::sync::Mutex::default(),
+            alerted: Mutex::default(),
         }))
     }
 
@@ -189,6 +192,72 @@ impl<E: Engine> App<E> {
                     &hash,
                 ),
                 Alert::NeedsApproval => {}
+            }
+        }
+    }
+
+    /// Alert kuota menipis dan sesi berakhir, dievaluasi dari data tersimpan.
+    /// `notify` menghormati `mute`, dan pembayaran hanya sekali per kondisi (`alerted`).
+    fn check_quota_sessions(&self) {
+        let (accounts, threshold, session_alert) = {
+            let d = self.data.lock().unwrap();
+            (d.accounts.clone(), d.quota_alert_percent, d.alert_session_expired)
+        };
+        for a in &accounts {
+            // Sesi berakhir didahulukan: akun yang sudah logout tidak perlu alert kuota.
+            let condition = match a.logged_in {
+                Some(false) if session_alert => Some("sesi".to_string()),
+                Some(true) if threshold > 0 => {
+                    let q = a.quota.as_ref();
+                    let plan = q.and_then(|q| q.plan_used_percent);
+                    let extra = q.and_then(|q| q.extra_used_percent);
+                    let exhausted = plan == Some(100) && extra.map_or(true, |e| e >= 100);
+                    let used = match (plan, extra) {
+                        (Some(100), Some(e)) => Some(e),
+                        (Some(p), _) => Some(p),
+                        _ => None,
+                    };
+                    if exhausted {
+                        Some("habis".to_string())
+                    } else if let Some(u) = used.filter(|u| *u >= threshold) {
+                        Some(format!("kuota{u}"))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let mut alerted = self.alerted.lock().unwrap();
+            match &condition {
+                Some(c) if alerted.get(&a.id).is_none_or(|s| s != c) => {
+                    alerted.insert(a.id.clone(), c.clone());
+                    drop(alerted);
+                    let hash = format!("akun={}", a.id);
+                    match c.as_str() {
+                        "sesi" => self.notify(
+                            &format!("{}: sesi Muse berakhir", a.alias),
+                            "Login lagi di laptop untuk akun ini.",
+                            &hash,
+                        ),
+                        "habis" => self.notify(
+                            &format!("{}: kuota habis", a.alias),
+                            "Paket dan kuota tambahan penuh. Tunggu reset, atau pakai akun lain.",
+                            &hash,
+                        ),
+                        _ => {
+                            let used = c.strip_prefix("kuota").unwrap_or_default();
+                            self.notify(
+                                &format!("{}: kuota {used}% terpakai", a.alias),
+                                &format!("Batas peringatan {threshold}%. Kuota bertanda persen terpakai."),
+                                &hash,
+                            )
+                        }
+                    }
+                }
+                None => {
+                    alerted.remove(&a.id);
+                }
+                _ => {}
             }
         }
     }
@@ -325,6 +394,7 @@ pub fn router<E: Engine>(app: Arc<App<E>>) -> Router {
         .route("/agents/{id}/test", post(test_agent))
         .route("/skills/scan", post(scan_skills))
         .route("/prompts/{id}", put(edit_prompt).delete(remove_prompt))
+        .route("/accounts/healthcheck", post(healthcheck))
         .route("/settings", patch(edit_settings))
         .route("/network", put(edit_network))
         .route("/network/test", post(test_network))
@@ -400,7 +470,7 @@ async fn require_device<E: Engine>(State(app): Shared<E>, mut request: Request, 
     // Agen menjalankan program dan memegang kunci API, dan pemindaian membaca folder laptop.
     let path = request.uri().path();
     let sensitive =
-        matches!(path, "/pairing" | "/backup" | "/restore" | "/agents" | "/skills/scan" | "/network");
+        matches!(path, "/pairing" | "/backup" | "/restore" | "/agents" | "/skills/scan" | "/network" | "/accounts/healthcheck");
     let account_vpn = path.starts_with("/accounts/") && path.contains("/network");
     if (sensitive || account_vpn || path.starts_with("/agents/") || path.starts_with("/network/")) && !local {
         return Failure::new(StatusCode::FORBIDDEN, "hanya_di_laptop").into_response();
@@ -481,6 +551,7 @@ async fn state<E: Engine>(
             .map(|(id, n)| (id.clone(), json!({ "kind": n.kind, "country": n.country })))
             .collect::<serde_json::Map<_, _>>(),
         "mute": data.mute, "local": local.0.0, "version": env!("CARGO_PKG_VERSION"),
+        "quota_alert_percent": data.quota_alert_percent, "alert_session_expired": data.alert_session_expired,
     }))
 }
 
@@ -830,14 +901,103 @@ async fn remove_prompt<E: Engine>(State(app): Shared<E>, Path(id): Path<String>)
 #[derive(Deserialize)]
 struct Settings {
     mute: bool,
+    #[serde(default)]
+    quota_alert_percent: Option<u8>,
+    #[serde(default)]
+    alert_session_expired: Option<bool>,
 }
 
 async fn edit_settings<E: Engine>(State(app): Shared<E>, Json(body): Json<Settings>) -> Outcome {
     app.update(|d| {
         d.mute = body.mute;
+        if let Some(p) = body.quota_alert_percent {
+            d.quota_alert_percent = p.min(100);
+        }
+        if let Some(s) = body.alert_session_expired {
+            d.alert_session_expired = s;
+        }
         Ok(())
     })?;
+    app.check_quota_sessions();
     done()
+}
+
+/// Status satu akun dari healthcheck massal.
+#[derive(Serialize)]
+struct HealthRow {
+    id: String,
+    alias: String,
+    status: &'static str,
+    detail: String,
+}
+
+/// Memeriksa semua akun satu per satu: sesi login (lewat kuota) dan, bila VPN berlaku, exit-nya.
+/// Urutan dipertahankan; kegagalan satu akun tidak menghentikan yang lain.
+async fn healthcheck<E: Engine>(State(app): Shared<E>) -> Outcome<Json<Vec<HealthRow>>> {
+    let ids: Vec<String> = {
+        let d = app.data.lock().unwrap();
+        d.accounts.iter().map(|a| a.id.clone()).collect()
+    };
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        let alias = app.account(&id).map(|a| a.alias).unwrap_or_default();
+        let lock = app.lock(&id);
+        let _turn = lock.lock().await;
+        let status;
+        let detail;
+        match app.note_login(&id, app.engine.quota(&id).await) {
+            Ok(fresh) => {
+                let _ = app.update(|d| {
+                    if let Some(a) = d.accounts.iter_mut().find(|a| a.id == id) {
+                        a.quota = quota::merge(a.quota.take(), Some(fresh));
+                    }
+                    Ok(())
+                });
+                let has_vpn = {
+                    let d = app.data.lock().unwrap();
+                    d.account_networks.contains_key(&id) || (d.network.enabled && !app.account(&id).is_ok_and(|a| a.direct))
+                };
+                if has_vpn {
+                    match app.engine.test_network(Some(&id)).await {
+                        Ok(exit) => {
+                            status = "sehat";
+                            detail = format!("login OK, VPN {} ({})", exit.country, exit.ip);
+                        }
+                        Err(e) => {
+                            status = "vpn_gagal";
+                            detail = format!("login OK, VPN gagal: {}", net_code(e));
+                        }
+                    }
+                } else {
+                    status = "sehat";
+                    detail = "login OK, tanpa VPN".to_string();
+                }
+            }
+            Err(f) if f.1 == "perlu_login" => {
+                status = "perlu_login";
+                detail = "sesi Muse berakhir, login lagi di laptop".to_string();
+            }
+            Err(e) => {
+                status = "gagal";
+                detail = format!("tidak terbaca: {}", e.1);
+            }
+        }
+        rows.push(HealthRow { id, alias, status, detail });
+    }
+    app.check_quota_sessions();
+    Ok(Json(rows))
+}
+
+fn net_code(e: EngineError) -> String {
+    match e {
+        EngineError::Network(c) => c.to_string(),
+        EngineError::NeedsLogin => "perlu_login".to_string(),
+        EngineError::PageChanged => "halaman_berubah".to_string(),
+        EngineError::Timeout => "waktu_habis".to_string(),
+        EngineError::Busy => "sibuk".to_string(),
+        EngineError::InGroup => "dipakai_grup".to_string(),
+        _ => "gagal".to_string(),
+    }
 }
 
 fn plan(network: &Network) -> Option<Plan> {
@@ -1203,6 +1363,7 @@ pub async fn watch<E: Engine>(app: Arc<App<E>>) {
         tokio::time::sleep(Duration::from_secs(3)).await;
         app.check_alerts().await;
         app.check_vpn_requests().await;
+        app.check_quota_sessions();
     }
 }
 

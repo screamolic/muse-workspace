@@ -4,6 +4,7 @@ Semua perubahan penting Muse Workspace dicatat di sini. Susunannya mengikuti [Ke
 
 ## [Belum dirilis]
 
+- **Peringatan kuota/sesi dan periksa semua akun.** Di **Pengaturan → Notifikasi**, atur ambang persen kuota (0 = mati) dan beri tahu bila sesi login akun berakhir; dipakai laptop lewat notifikasi Windows, sekali per kondisi. Tombol **Periksa semua akun** memeriksa sesi (dan exit VPN bila berlaku) untuk semua akun sekaligus dan menampilkan hasilnya di Pengaturan.
 - **VPN per akun kini mendukung tautan VMess/VLESS.** Pilih **Tautan VMess/VLESS** di **Pengaturan → Atur VPN** atau **⋯ → Atur VPN**, tempel satu tautan `vmess://` atau `vless://`, dan aplikasi menerjemahkannya lewat Xray 26.11.9 (diunduh sekali saat disimpan, checksum SHA-256 diperiksa) menjadi SOCKS5 lokal untuk jendela Muse akun itu. Tautan tersimpan tersegel dengan akun Windows dan tidak pernah dikirim ke web; UUID-nya tidak tertulis di berkas konfigurasi sementara.
 
 ## [0.6.0] - 2026-12-21
