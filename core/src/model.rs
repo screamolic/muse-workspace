@@ -75,7 +75,7 @@ pub struct Device {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
     pub accounts: Vec<Account>,
@@ -90,6 +90,35 @@ pub struct Data {
     pub account_networks: BTreeMap<String, Network>,
     /// Notifikasi Windows dimatikan.
     pub mute: bool,
+    /// Ambang peringatan kuota: persen terpakai paket (0-100). 0 = peringatan kuota dimatikan.
+    #[serde(default)]
+    pub quota_alert_percent: u8,
+    /// Beritahu bila sesi login sebuah akun berakhir (terdeteksi saat kuota diperbarui).
+    #[serde(default = "default_true")]
+    pub alert_session_expired: bool,
+}
+
+/// `true` untuk `alert_session_expired`, agar data lama tanpa field ini tetap aktif.
+fn default_true() -> bool {
+    true
+}
+
+impl Default for Data {
+    fn default() -> Self {
+        Self {
+            accounts: Vec::new(),
+            skills: Vec::new(),
+            devices: Vec::new(),
+            groups: Vec::new(),
+            prompts: Vec::new(),
+            agents: Vec::new(),
+            network: Network::default(),
+            account_networks: BTreeMap::new(),
+            mute: false,
+            quota_alert_percent: 0,
+            alert_session_expired: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

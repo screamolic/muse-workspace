@@ -202,6 +202,10 @@
         <h3>Notifikasi</h3>
         <label class="check"><input type="checkbox" id="notify"> Beri tahu di laptop saat Muse membalas atau menunggu persetujuan</label>
         <p>Paling banyak tiga akun dipantau sekaligus. Akun yang disematkan didahulukan.</p>
+        <label class="check"><input type="checkbox" id="alert-session"> Beri tahu bila sesi login sebuah akun berakhir</label>
+        <label id="quota-alert-row">Peringatan kuota: <input type="number" id="quota-alert" min="0" max="100" step="5" style="width:4.5rem"> % terpakai (0 = mati)</label>
+        <div class="row"><button id="healthcheck" data-icon="refresh">Periksa semua akun</button></div>
+        <p id="health-result" role="status"></p>
       </section>
       <section class="setting">
         <h3>Versi aplikasi</h3>

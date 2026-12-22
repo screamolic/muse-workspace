@@ -5,10 +5,41 @@ function renderSettings() {
   $('local-only').hidden = !state.local;
   $('remote-note').hidden = state.local;
   $('notify').checked = !state.mute;
+  $('alert-session').checked = state.alert_session_expired ?? true;
+  $('quota-alert').value = state.quota_alert_percent ?? 0;
   $('devices').replaceChildren(...state.devices.map((d) => h('li', {},
     h('div', {}, h('b', { textContent: d.name }), h('p', { textContent: `${d.current ? 'Perangkat ini, t' : 'T'}erhubung ${new Date(d.created_at_ms).toLocaleDateString('id-ID', { dateStyle: 'long' })}` })),
     h('button', { className: 'danger', textContent: 'Cabut akses', onclick: () => removeDevice(d) }))));
 }
+const saveAlerts = guard(async () => {
+  const quota_alert_percent = Math.min(100, Math.max(0, Number($('quota-alert').value) || 0));
+  const alert_session_expired = $('alert-session').checked;
+  await api('PATCH', '/settings', { mute: !$('notify').checked, quota_alert_percent, alert_session_expired });
+  state.quota_alert_percent = quota_alert_percent;
+  state.alert_session_expired = alert_session_expired;
+});
+$('alert-session').onchange = saveAlerts;
+$('quota-alert').onchange = saveAlerts;
+
+const HEALTH_LABEL = { sehat: 'Sehat', perlu_login: 'Sesi berakhir', vpn_gagal: 'VPN gagal', gagal: 'Tidak terbaca' };
+$('healthcheck').onclick = guard(async (e) => {
+  const button = e.currentTarget;
+  button.disabled = true;
+  const out = $('health-result');
+  out.textContent = 'Memeriksa semua akun…';
+  try {
+    const rows = await api('POST', '/accounts/healthcheck');
+    const bad = rows.filter((r) => r.status !== 'sehat');
+    out.textContent = bad.length
+      ? bad.map((r) => `${r.alias}: ${HEALTH_LABEL[r.status] ?? r.status} — ${r.detail}`).join(' ')
+      : `Semua ${rows.length} akun sehat.`;
+    await reloadVpn();
+    if (bad.length) toast(`Periksa semua akun: ${bad.length} bermasalah (${bad.map((r) => r.alias).join(', ')}).`);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $('notify').onchange = guard(async () => {
   const mute = !$('notify').checked;
   try {
